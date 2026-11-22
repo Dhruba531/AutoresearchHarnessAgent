@@ -397,3 +397,19 @@ async def test_app_link_finds_tailscale_that_started_later(tmp_path, clean_env):
     ts["name"] = "mini.tail1.ts.net"  # Tailscale came up after Relay started
     await bot.handle(app)
     assert calls[-1]["reply_markup"]["inline_keyboard"][0][0]["web_app"]["url"].startswith("https://mini.tail1.ts.net/pair")
+
+
+def test_spent_keys_are_explained_in_plain_words(tmp_path, clean_env):
+    from macagent.models import explain
+
+    settings, store, m = make(tmp_path)  # OpenRouter only: nothing to fail over to
+    raw = ('openrouter error 401: {"error":{"message":"API key expired.","code":401,'
+           '"metadata":{"headers":{"WWW-Authenticate":"Bearer error=\\"invalid_token\\""}}}}')
+    m.make = lambda role: Fake(settings.provider, fail=raw)
+    with pytest.raises(LLMError) as e:
+        asyncio.run(FailoverAdapter(m, "main").step("S", [], []))
+    assert str(e.value) == ("Your OpenRouter API key was rejected (API key expired). Add a new key in the Relay app: "
+                            "Settings → Models → OpenRouter → Replace. Or switch to a provider you have a key for with /model.")
+    assert "out of credit" in explain("openai", "openai error 402: insufficient credits")
+    assert "rate limited" in explain("gemini", "gemini error 429: Resource exhausted")
+    assert explain("openai", "openai error 400: bad tools schema") is None

@@ -74,6 +74,22 @@ def _reason(r: httpx.Response) -> str:
         return r.text[:160]
 
 
+def explain(provider: str, error: str) -> str | None:
+    """A spent or rejected key, in plain words with the fix; None for other errors."""
+    if not EXHAUSTED.search(error):
+        return None
+    label = PROVIDERS.get(provider, {}).get("label", provider)
+    m = re.search(r'"message"\s*:\s*"([^"]{3,120})"', error)
+    reason = f" ({m.group(1).rstrip('.')})" if m else ""
+    fix = (f"Add a new key in the Relay app: Settings → Models → {label} → Replace. Or switch to a provider "
+           f"you have a key for with /model.")
+    if re.search(r"\b429\b|rate.?limit", error, re.I):
+        return f"{label} is rate limited right now{reason}. Try again in a minute, or switch with /model."
+    if re.search(r"\b402\b|credit|insufficient|balance|billing|quota", error, re.I):
+        return f"Your {label} account is out of credit{reason}. Top it up on their site, or switch with /model."
+    return f"Your {label} API key was rejected{reason}. {fix}"
+
+
 def short(model: str) -> str:
     return model.split("/", 1)[-1]
 
@@ -376,6 +392,9 @@ class FailoverAdapter:
                 self.mgr.record(provider, error=str(exc))
                 tried.add(provider)
                 if self.mgr.failover(provider, exc, tried) is None:
+                    plain = explain(provider, str(exc))
+                    if plain:
+                        raise LLMError(plain) from exc
                     raise
                 continue
             self.mgr.record(provider, turn.cost_usd)
